@@ -1,0 +1,389 @@
+---
+title: "midterm_summary"
+author: "Kayla Murphy"
+date: "2025-11-02"
+output: html_document
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r ,include=FALSE}
+git init
+```
+
+**Summary**
+
+A summary of shot charts for Chicago Bull's 2003 to 2023 season
+
+**Objective**
+
+-   Create a data visualization to illustrate how the Chicago Bull’s
+    shots have changed over the years.
+-   Data visualization should be a shot chart
+
+**Sources**
+
+-   hoopR::load_nba_pbp() for years 2003 to 2023
+
+-   coding to create background court sourced from
+    <https://github.com/anthonyechiu/R_Tutorials/blob/main/1_Shot_Chart_Tutorial.Rmd>
+
+-   coordinates filtered for scoring attempts and edited to fit half
+    court.
+
+**Key Findings**
+
+-   A large majority shooting plays located on sides of court.
+
+-   Almost all successful scoring plays made on sides of court
+
+-   Average success rate of shooting plays was 52.2%
+
+-   Area with the highest success rate of 75.4% and location of most
+    shooting attempts was between 13 to 15 ft right of center and 22 to
+    24 ft away from hoop.
+
+**Shot Charts**
+
+```{r, include = FALSE}
+
+Sys.setenv("VROOM_CONNECTION_SIZE" = 131072 * 2)
+
+#packages used
+library(ggplot2)
+library(tidyverse)
+library(nbastatR)
+library(devtools)
+library(hoopR)
+library(dplyr)
+library(extrafont)
+library(cowplot)
+library(png)
+
+
+```
+
+```{r, include = FALSE}
+#code used to create court, taken from https://github.com/anthonyechiu/R_Tutorials/blob/main/1_Shot_Chart_Tutorial.Rmd
+
+#creates dimensions of any circular lines for the court background
+circle_points = function(center = c(0, 0), radius = 1, npoints = 360) {
+  angles = seq(0, 2 * pi, length.out = npoints)
+  return(data_frame(x = center[1] + radius * cos(angles),
+                    y = center[2] + radius * sin(angles)))
+}
+
+# Court Dimesions & lines, based on the average dimensions of an NBA court, the length is divided by half to make it a half court
+width = 50
+height = 94 / 2
+key_height = 19
+inner_key_width = 12
+outer_key_width = 16
+backboard_width = 6
+backboard_offset = 4
+neck_length = 0.5
+hoop_radius = 0.75
+hoop_center_y = backboard_offset + neck_length + hoop_radius
+three_point_radius = 23.75
+three_point_side_radius = 22
+three_point_side_height = 14
+
+# Court theme (previously included a "dark" theme and "ppt" theme, but was removed do to not using them for the actual graphs), colors are chosen for visual aesthetic and clearity
+court_themes = list(
+  light = list(
+    court = 'floralwhite',
+    lines = '#222222',
+    text = '#222222',
+    made = '#00BFC4',
+    missed = '#F8766D',
+    hex_border_size = 0,
+    hex_border_color = "floralwhite"
+  )
+)
+
+# Function to create court based on given dimensions
+plot_court = function(court_theme = court_themes$light, use_short_three = FALSE) {
+  if (use_short_three) {
+    three_point_radius = 22
+    three_point_side_height = 0
+  }
+  
+  court_points = data_frame(
+    x = c(width / 2, width / 2, -width / 2, -width / 2, width / 2),
+    y = c(height, 0, 0, height, height),
+    desc = "perimeter"
+  )
+  
+  court_points = bind_rows(court_points , data_frame(
+    x = c(outer_key_width / 2, outer_key_width / 2, -outer_key_width / 2, -outer_key_width / 2),
+    y = c(0, key_height, key_height, 0),
+    desc = "outer_key"
+  ))
+  
+  court_points = bind_rows(court_points , data_frame(
+    x = c(-backboard_width / 2, backboard_width / 2),
+    y = c(backboard_offset, backboard_offset),
+    desc = "backboard"
+  ))
+  
+  court_points = bind_rows(court_points , data_frame(
+    x = c(0, 0), y = c(backboard_offset, backboard_offset + neck_length), desc = "neck"
+  ))
+  
+  foul_circle = circle_points(center = c(0, key_height), radius = inner_key_width / 2)
+  
+  foul_circle_top = filter(foul_circle, y > key_height) %>%
+    mutate(desc = "foul_circle_top")
+  
+  foul_circle_bottom = filter(foul_circle, y < key_height) %>%
+    mutate(
+      angle = atan((y - key_height) / x) * 180 / pi,
+      angle_group = floor((angle - 5.625) / 11.25),
+      desc = paste0("foul_circle_bottom_", angle_group)
+    ) %>%
+    filter(angle_group %% 2 == 0) %>%
+    select(x, y, desc)
+  
+  hoop = circle_points(center = c(0, hoop_center_y), radius = hoop_radius) %>%
+    mutate(desc = "hoop")
+  
+  restricted = circle_points(center = c(0, hoop_center_y), radius = 4) %>%
+    filter(y >= hoop_center_y) %>%
+    mutate(desc = "restricted")
+  
+  three_point_circle = circle_points(center = c(0, hoop_center_y), radius = three_point_radius) %>%
+    filter(y >= three_point_side_height, y >= hoop_center_y)
+  
+  three_point_line = data_frame(
+    x = c(three_point_side_radius, three_point_side_radius, three_point_circle$x, -three_point_side_radius, -three_point_side_radius),
+    y = c(0, three_point_side_height, three_point_circle$y, three_point_side_height, 0),
+    desc = "three_point_line"
+  )
+  
+  court_points = bind_rows(
+    court_points,
+    foul_circle_top,
+    foul_circle_bottom,
+    hoop,
+    restricted,
+    three_point_line
+  )
+  
+  
+  court_points <- court_points
+  
+  # Final plot creation, coordinate points have the center (0,0) located behind the net
+  ggplot() +
+    geom_path(
+      data = court_points,
+      aes(x = x, y = y, group = desc),
+      color = court_theme$lines
+    ) +
+    coord_fixed(ylim = c(0, 47), xlim = c(-25, 25)) +
+    theme_minimal(base_size = 22) +
+    theme(
+      text = element_text(color = court_theme$text),
+      plot.background = element_rect(fill = 'white', color = 'white'),
+      panel.background = element_rect(fill = court_theme$court, color = court_theme$court),
+      panel.grid = element_blank(),
+      panel.border = element_blank(),
+      axis.text = element_blank(),
+      axis.title = element_blank(),
+      axis.ticks = element_blank(),
+      legend.background = element_rect(fill = 'white', color = 'white'),
+      legend.margin = margin(-1, 0, 0, 0, unit = "lines"),
+      legend.position = "bottom",
+      legend.key = element_blank(),
+      legend.text = element_text(size = 12)
+    )
+}
+
+```
+
+```{r, include = FALSE}
+#function to get and return team shot data of all players from one year
+shotdata <- function(year, id){
+  
+  #load play-by-play of given year and team
+  shots <- load_nba_pbp(season = year, team_id = id)
+  
+  #filters out any plays that were not a shot attempt, and removes all other columns save for coordinates (double) and wether it was a successful play or not (boolean)
+  shots <- shots %>% filter(shooting_play == TRUE) %>% select(scoring_play, coordinate_x, coordinate_y)
+  
+  #converts and realignes coordinates to fit the court plot
+  shots <- shots %>%  mutate(x_plot = coordinate_x * (25 / 49.75),y_plot = (coordinate_y + 33) * (47 / 66)) 
+  
+}
+```
+
+```{r, echo=FALSE}
+#Shot charts of the Chicago Bulls for seasons 2003 to 2023. Successful ("made") shots in blue, unsuccessful ("missed") shots in red. Points are slightly transparent for visibility. override.aes makes the points for the legend opaque
+
+#shot chart for chicago bulls 2003 season 
+bull03 <- shotdata(2003, "1610612741")
+
+p03 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull03, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2003 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p03
+
+#shot chart for chicago bulls 2004 season 
+bull04 <- shotdata(2004, "1610612741")
+
+p04 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull04, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2004 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p04
+
+#shot chart for chicago bulls 2005 season 
+bull05 <- shotdata(2005, "1610612741")
+
+p05 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull05, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2005 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p05
+
+#shot chart for chicago bulls 2006 season 
+bull06 <- shotdata(2006, "1610612741")
+
+p06 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull06, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2006 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p06
+
+#shot chart for chicago bulls 2007 season 
+bull07 <- shotdata(2007, "1610612741")
+
+p07 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull07, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2007 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p07 
+
+#shot chart for chicago bulls 2008 season 
+bull08 <- shotdata(2008, "1610612741")
+
+p08 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull08, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2008 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p08
+
+#shot chart for chicago bulls 2009 season 
+bull09 <- shotdata(2009, "1610612741")
+
+p09 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull09, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2009 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p09
+
+#shot chart for chicago bulls 2010 season 
+bull10 <- shotdata(2010, "1610612741")
+
+p10 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull10, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2010 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p10
+
+#shot chart for chicago bulls 2011 season 
+bull11 <- shotdata(2011, "1610612741")
+
+p11 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull11, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2011 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p11
+
+#shot chart for chicago bulls 2012 season 
+bull12 <- shotdata(2012, "1610612741")
+
+p12 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull12, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2012 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p12
+
+#shot chart for chicago bulls 2013 season 
+bull13 <- shotdata(2013, "1610612741")
+
+p13 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull13, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2013 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p13
+
+#shot chart for chicago bulls 2014 season 
+bull14 <- shotdata(2014, "1610612741")
+
+p14 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull14, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2014 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p14
+
+#shot chart for chicago bulls 2015 season 
+bull15 <- shotdata(2015, "1610612741")
+
+p15 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull15, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2015 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p15
+
+#shot chart for chicago bulls 2016 season 
+bull16 <- shotdata(2016, "1610612741")
+
+p16 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull16, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2017 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p16
+
+#shot chart for chicago bulls 2017 season 
+bull17 <- shotdata(2017, "1610612741")
+
+p17 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull17, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2017 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p17 
+
+#shot chart for chicago bulls 2018 season 
+bull18 <- shotdata(2018, "1610612741")
+
+p18 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull18, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2018 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p18
+
+#shot chart for chicago bulls 2019 season 
+bull19 <- shotdata(2019, "1610612741")
+
+p19 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull19, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2019 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p19
+
+#shot chart for chicago bulls 2020 season 
+bull20 <- shotdata(2020, "1610612741")
+
+p20 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull20, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2020 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p20
+
+#shot chart for chicago bulls 2021 season 
+bull21 <- shotdata(2021, "1610612741")
+
+p21 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull21, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2021 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p21
+
+#shot chart for chicago bulls 2022 season 
+bull22 <- shotdata(2022, "1610612741")
+
+p22 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull22, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2022 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p22
+
+#shot chart for chicago bulls 2023 season 
+bull23 <- shotdata(2023, "1610612741")
+
+p23 <- plot_court(court_themes$light, use_short_three = F) + geom_point(data = bull23, aes(x = x_plot, y = y_plot, color = scoring_play) ,alpha = 0.15) + scale_color_manual(values = c("TRUE" = "#00BFC4", "FALSE" = "#F8766D"),labels = c("Missed", "Made")) + labs(title = "Chicago Bull's Shot Chart for the 2023 NBA Season") + theme(legend.title = element_blank(), plot.title.position = "plot", plot.title = element_text(hjust = 0.5, size = 15)) + guides(color = guide_legend(override.aes = list(fill = c("#00BFC4", "#F8766D"), alpha = 1, size = 3)))
+p23 
+```
+
+**Further Reading**
+
+-   Few "made" plays (in blue) are in the middle third of the court,
+    consistent with all graphs. Most likely due to players tossing ball
+    back and fourth.
+
+-   Similar to above and consistent with all graphs. Most likely the
+    sides of the court offer better angles to shoot the ball into the
+    basket.
+
+-   fairly even amount of "made" (blue) and "missed" (red) shots in all
+    graphs, though some graphs, such as the one for the 2021 season,
+    have visibly more blue than red.
+
+-   Area is on or near the three-point line. The area is most likely a
+    popular choice for players due to the location being a more
+    efficient way to score points and provides space that leads to the
+    defense spreading out and more room for the offense to make plays.
+
+**Above and Beyond: Where to add a 4-point shot**
+
+1.  **Objectives for ideal location**
+
+    -   Location should be between the center circle and the 3-point
+        line, for better high-risk high-reward.
+
+    -   Location should be based on proportion of shots made to attempts
+
+    -   Location should take in all seasons and be the average of
+        idealized locations for each season
+
+2.  **Chosen Location: 28 ft away from basket**
+
+    -   average proportion of shots made to attempts was 0.706
+
+    <!-- -->
+
+    -   arc should be gentler than the 3-point line to fit easily with
+
+    -   and additional average 56 points per game would be added
